@@ -1,33 +1,41 @@
-import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 
 public class Main {
     public static void main(String[] args) {
-        System.out.println("=== 1. Testing SHA-256 Against Official NIST Test Vectors ===");
-        String nistInput = "abc";
-        String expectedNistHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        String actualNistHash = SHA256.hashHex(nistInput);
+        SecureRandom random = new SecureRandom();
 
-        System.out.println("Input:    \"" + nistInput + "\"");
-        System.out.println("Computed: " + actualNistHash);
-        System.out.println("Matches Official NIST Vector? " + expectedNistHash.equals(actualNistHash));
-        System.out.println("\n=== 2. Testing Avalanche Effect (1-Bit Input Flip) ===");
-        byte[] h1 = SHA256.hash("Packet-Header-Seq-100".getBytes(StandardCharsets.UTF_8));
-        byte[] h2 = SHA256.hash("Packet-Header-Seq-101".getBytes(StandardCharsets.UTF_8)); 
+        System.out.println("=== 1. Provisioning Node Identity Keys & Safe-Prime Group ===");
+        RSAEngine.KeyPair tehranKeys = RSAEngine.generateKeyPair(1024, random);
+        RSAEngine.KeyPair beijingKeys = RSAEngine.generateKeyPair(1024, random);
+        RSAEngine.KeyPair malloryKeys = RSAEngine.generateKeyPair(1024, random);
+        DiffieHellman.GroupParameters dhGroup = DiffieHellman.generateSafePrimeGroup(512, random);
 
-        int differingBits = 0;
-        for (int i = 0; i < h1.length; i++) {
-            differingBits += Integer.bitCount((h1[i] ^ h2[i]) & 0xff);
+        SecureChannel tehranNode = new SecureChannel("Tehran-Core", tehranKeys, dhGroup, random);
+        SecureChannel beijingNode = new SecureChannel("Beijing-Gateway", beijingKeys, dhGroup, random);
+        System.out.println("\n=== 2. Executing Authenticated Diffie-Hellman Handshake ===");
+        SecureChannel.HandshakeHello tehranHello = tehranNode.createHello();
+        SecureChannel.HandshakeHello beijingHello = beijingNode.createHello();
+
+        tehranNode.processPeerHello(beijingHello, beijingKeys.publicKey);
+        beijingNode.processPeerHello(tehranHello, tehranKeys.publicKey);
+        System.out.println("Handshake Succeeded! Mutual identity verified & Forward-Secret keys derived.");
+
+        String classifiedPayload = "ROUTING_UPDATE: NextHop=10.24.0.1; AuthToken=0x7F3A9C12";
+        SecureChannel.EncryptedPacket packet = tehranNode.encryptAndAuthenticate(classifiedPayload);
+        System.out.println("Encrypted Ciphertext (Hex): " + SHA256.toHex(packet.ciphertext));
+
+        String receivedText = beijingNode.verifyAndDecrypt(packet);
+        System.out.println("Beijing Decrypted Payload:  " + receivedText);
+        System.out.println("End-to-End Integrity & Confidentiality Verified? " + classifiedPayload.equals(receivedText));
+        System.out.println("\n=== 3. Simulating Active Man-in-the-Middle (MITM) Attack ===");
+        SecureChannel malloryMitm = new SecureChannel("Tehran-Core", malloryKeys, dhGroup, random);
+        SecureChannel.HandshakeHello forgedHello = malloryMitm.createHello();
+
+        try {
+            beijingNode.processPeerHello(forgedHello, tehranKeys.publicKey);
+            System.out.println("ERROR: MITM attack was not detected!");
+        } catch (SecurityException ex) {
+            System.out.println("Attack Blocked Successfully -> " + ex.getMessage());
         }
-        System.out.printf("Changed bits out of 256: %d bits (%.2f%% - Ideal is ~50%%)%n",
-                differingBits, (differingBits * 100.0) / 256.0);
-        System.out.println("\n=== 3. Testing HMAC-SHA256 Authentication & Tamper Detection ===");
-        byte[] sharedSecretKey = "Derived-DH-Session-Secret-Key-2026".getBytes(StandardCharsets.UTF_8);
-        byte[] originalPayload = "TRANSFER:amount=5000;to=Node-Beijing".getBytes(StandardCharsets.UTF_8);
-        byte[] tamperedPayload = "TRANSFER:amount=9999;to=Node-Beijing".getBytes(StandardCharsets.UTF_8);
-
-        byte[] authTag = HMAC.compute(sharedSecretKey, originalPayload);
-        System.out.println("HMAC-SHA256 Tag: " + SHA256.toHex(authTag));
-        System.out.println("Verify Original Payload: " + HMAC.verify(sharedSecretKey, originalPayload, authTag));
-        System.out.println("Verify Tampered Payload: " + HMAC.verify(sharedSecretKey, tamperedPayload, authTag));
     }
 }
