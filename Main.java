@@ -1,38 +1,33 @@
-import java.math.BigInteger;
-import java.security.SecureRandom;
+import java.nio.charset.StandardCharsets;
 
 public class Main {
     public static void main(String[] args) {
-        SecureRandom random = new SecureRandom();
-        System.out.println("=== 1. Testing RSA-1024 Key Generation & Probabilistic Padding ===");
-        long t0 = System.currentTimeMillis();
-        RSAEngine.KeyPair rsaKeys = RSAEngine.generateKeyPair(1024, random);
-        System.out.println("RSA-1024 KeyPair generated in " + (System.currentTimeMillis() - t0) + " ms");
+        System.out.println("=== 1. Testing SHA-256 Against Official NIST Test Vectors ===");
+        String nistInput = "abc";
+        String expectedNistHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        String actualNistHash = SHA256.hashHex(nistInput);
 
-        String secretMessage = "SessionKey=0x9F8E7D6C5B4A3210; Node=Beijing-Gateway";
-        BigInteger cipher1 = RSAEngine.encrypt(secretMessage, rsaKeys.publicKey, random);
-        BigInteger cipher2 = RSAEngine.encrypt(secretMessage, rsaKeys.publicKey, random);
+        System.out.println("Input:    \"" + nistInput + "\"");
+        System.out.println("Computed: " + actualNistHash);
+        System.out.println("Matches Official NIST Vector? " + expectedNistHash.equals(actualNistHash));
+        System.out.println("\n=== 2. Testing Avalanche Effect (1-Bit Input Flip) ===");
+        byte[] h1 = SHA256.hash("Packet-Header-Seq-100".getBytes(StandardCharsets.UTF_8));
+        byte[] h2 = SHA256.hash("Packet-Header-Seq-101".getBytes(StandardCharsets.UTF_8)); 
 
-        System.out.println("Ciphertext 1 (prefix): " + cipher1.toString(16).substring(0, 32) + "...");
-        System.out.println("Ciphertext 2 (prefix): " + cipher2.toString(16).substring(0, 32) + "...");
-        System.out.println("Ciphertexts differ (semantic security)? " + !cipher1.equals(cipher2));
+        int differingBits = 0;
+        for (int i = 0; i < h1.length; i++) {
+            differingBits += Integer.bitCount((h1[i] ^ h2[i]) & 0xff);
+        }
+        System.out.printf("Changed bits out of 256: %d bits (%.2f%% - Ideal is ~50%%)%n",
+                differingBits, (differingBits * 100.0) / 256.0);
+        System.out.println("\n=== 3. Testing HMAC-SHA256 Authentication & Tamper Detection ===");
+        byte[] sharedSecretKey = "Derived-DH-Session-Secret-Key-2026".getBytes(StandardCharsets.UTF_8);
+        byte[] originalPayload = "TRANSFER:amount=5000;to=Node-Beijing".getBytes(StandardCharsets.UTF_8);
+        byte[] tamperedPayload = "TRANSFER:amount=9999;to=Node-Beijing".getBytes(StandardCharsets.UTF_8);
 
-        String decrypted = RSAEngine.decrypt(cipher1, rsaKeys.privateKey);
-        System.out.println("Decrypted Message: " + decrypted);
-        System.out.println("Matches Original? " + secretMessage.equals(decrypted));
-        System.out.println("\n=== 2. Testing Diffie-Hellman Key Exchange (Safe Prime Group) ===");
-        long t1 = System.currentTimeMillis();
-        DiffieHellman.GroupParameters dhGroup = DiffieHellman.generateSafePrimeGroup(512, random);
-        System.out.println("512-bit Safe Prime (p = 2q + 1) generated in " + (System.currentTimeMillis() - t1) + " ms");
-
-        DiffieHellman alice = new DiffieHellman(dhGroup, random);
-        DiffieHellman bob = new DiffieHellman(dhGroup, random);
-
-        BigInteger aliceShared = alice.computeSharedSecret(bob.getPublicKey());
-        BigInteger bobShared = bob.computeSharedSecret(alice.getPublicKey());
-
-        System.out.println("Alice Shared Secret (Hex): " + aliceShared.toString(16).toUpperCase());
-        System.out.println("Bob   Shared Secret (Hex): " + bobShared.toString(16).toUpperCase());
-        System.out.println("Shared Secrets Match? " + aliceShared.equals(bobShared));
+        byte[] authTag = HMAC.compute(sharedSecretKey, originalPayload);
+        System.out.println("HMAC-SHA256 Tag: " + SHA256.toHex(authTag));
+        System.out.println("Verify Original Payload: " + HMAC.verify(sharedSecretKey, originalPayload, authTag));
+        System.out.println("Verify Tampered Payload: " + HMAC.verify(sharedSecretKey, tamperedPayload, authTag));
     }
 }
